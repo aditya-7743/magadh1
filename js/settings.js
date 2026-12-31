@@ -119,21 +119,18 @@ LMS.Settings = ({ onLogout }) => {
     try {
       if (LMS.DB.sqlMode) {
         if (scope !== LMS.DB.scope) throw new Error('Library account changed. Start the backup again.');
-        const data = await LMS.DB.completeSqlBackup();
+        const backup = await LMS.DB.prepareSqlBackup();
         if (scope !== LMS.DB.scope) throw new Error('Library account changed. Start the backup again.');
-        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-        const name = 'library_sql_backup_' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-        backupUrl.current = url; setBackupFile({ url, name });
+        const file = LMS.sqlBackupDownload(backup);
+        backupUrl.current = file.url; setBackupFile({ ...file, pendingExcluded: backup.pendingExcluded });
         // Keep a visible download link: mobile browsers may block an automatic
         // download after a long SQL request loses the original click activation.
-        const link = document.createElement('a'); link.href = url; link.download = name;
-        document.body.appendChild(link); link.click(); link.remove();
-        showToast('SQL backup ready. If download did not start, use Download backup below.', 'success');
+        LMS.startBackupDownload(file);
       } else {
         await LMS.DB.exportBackup({ students, payments, halls, shifts, settings, activityLog });
         showToast('Backup download requested.', 'success');
       }
-    } catch (error) { setBackupError(error.message); showToast('Backup could not be prepared. See the message below.', 'error'); }
+    } catch (error) { setBackupError(error.message); }
     finally { setBackupBusy(false); }
   };
 
@@ -395,9 +392,11 @@ LMS.Settings = ({ onLogout }) => {
         <${Button} onClick=${fixDuplicates} className="bg-red-500 hover:bg-red-600 text-white"><${Icons.Trash} /> Repair Duplicates</${Button}>
       </div>
       
-      <p class="text-sm">SQL backup downloads as a complete JSON file, including photos and payment history. Your library login and completed sync are required; no separate personal email verification.</p>
-      ${backupError && html`<p role="alert" class="cash-error">${backupError} No complete backup was downloaded. Your pending changes remain on this device.</p>`}
-      ${backupFile && html`<div class="cash-notice" role="status"><p>Backup ready: ${backupFile.name}</p><a class="btn btn-primary" href=${backupFile.url} download=${backupFile.name}>Download backup</a><p class="text-sm">If the automatic download was blocked, tap this link. Check your Downloads folder after saving.</p></div>`}
+      <p class="text-sm">Download saved library data, including photos and payment history.</p>
+      ${backupError && html`<div role="alert" class="cash-error"><p>Backup download failed. Check your connection and try Backup Now again.</p><details><summary>Details for manager</summary><p>${backupError}</p></details></div>`}
+      ${backupFile && html`<div class="cash-notice" role="status"><p>${backupFile.pendingExcluded
+        ? 'Backup ready. Changes still waiting to save are on this device and are not in this file.' : 'Backup ready.'}</p>
+        <a class="btn btn-primary" href=${backupFile.url} download=${backupFile.name}>Download backup</a></div>`}
       <div class="mt-4 pt-4 border-t">
         <h4 class="font-semibold text-purple-600 mb-2">Set Backup Directory</h4>
         <div class="flex items-center gap-3">

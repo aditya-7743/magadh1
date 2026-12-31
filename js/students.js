@@ -484,17 +484,10 @@ LMS.StudentCard = ({ student, payments, shifts, halls, settings, onView, onViewP
 
   const handleDeletePayment = async (e, payment) => {
     e.stopPropagation();
-    if (!await LMS.Auth.confirmAction('Enter password to delete payment:')) {
-      showToast('Incorrect password!', 'error');
-      return;
-    }
-    if (confirm(`Delete payment of ₹${payment.amount}?`)) {
-      setPayments(prev => prev.filter(p => p.id !== payment.id));
-
-
-      addLog(`Deleted payment ₹${payment.amount} for ${student.name}`);
-      showToast('Payment deleted!', 'success');
-    }
+    if (!LMS.Auth.confirmPaymentDeletion(payment, showToast)) return;
+    setPayments(prev => prev.filter(p => p.id !== payment.id));
+    addLog(`Deleted payment ₹${payment.amount} for ${student.name}`);
+    showToast('Payment deleted!', 'success');
   };
 
   const copyText = async (value, message) => {
@@ -552,9 +545,8 @@ LMS.StudentPaymentHistory = ({ student, onEditPayment, onViewReceipt, compact = 
   const { payments, setPayments, addLog, showToast } = useContext(LMS.AppContext);
   const history = useMemo(() => LMS.studentPaymentHistory(student.id, payments), [student.id, payments]);
   const totalPaid = history.filter(p => !p.voided).reduce((total, p) => total + (Number(p.amount) || 0), 0);
-  const deletePayment = async payment => {
-    if (!await LMS.Auth.confirmAction('Enter password to delete payment:')) { showToast('Incorrect password!', 'error'); return; }
-    if (!confirm('Delete payment of ' + LMS.formatCurrency(payment.amount) + '?')) return;
+  const deletePayment = payment => {
+    if (!LMS.Auth.confirmPaymentDeletion(payment, showToast)) return;
     setPayments(prev => prev.filter(p => p.id !== payment.id));
     addLog('Deleted payment ' + LMS.formatCurrency(payment.amount) + ' for ' + student.name);
     showToast('Payment deleted!', 'success');
@@ -679,18 +671,11 @@ LMS.StudentDetailView = ({ student, onReleaseSeat, onClose, onEdit, onUpdate, cl
     }
   };
 
-  const handleDeletePayment = async (payment) => {
-    if (!await LMS.Auth.confirmAction('Enter password to delete payment:')) {
-      showToast('Incorrect password!', 'error');
-      return;
-    }
-    if (confirm(`Delete payment of ₹${payment.amount}?`)) {
-      setPayments(prev => prev.filter(p => p.id !== payment.id));
-
-
-      addLog(`Deleted payment ₹${payment.amount} for ${student.name}`);
-      showToast('Payment deleted!', 'success');
-    }
+  const handleDeletePayment = payment => {
+    if (!LMS.Auth.confirmPaymentDeletion(payment, showToast)) return;
+    setPayments(prev => prev.filter(p => p.id !== payment.id));
+    addLog(`Deleted payment ₹${payment.amount} for ${student.name}`);
+    showToast('Payment deleted!', 'success');
   };
 
   const handleEditPayment = (payment) => {

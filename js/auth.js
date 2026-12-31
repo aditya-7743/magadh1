@@ -39,6 +39,20 @@ LMS.Auth = {
     return !!(session?.loggedIn && session.scope === LMS.DB.scope && session.expiresAt > Date.now());
   },
   endSession() { LMS.DB.localRemove('session'); },
+  confirmPaymentDeletion(payment, showToast) {
+    if (!this.hasSession()) {
+      showToast('Sign in to delete a payment.', 'error');
+      return false;
+    }
+    const pin = prompt('Enter the payment delete PIN:');
+    if (pin === null) return false;
+    if (pin !== '123') {
+      showToast('Incorrect payment delete PIN.', 'error');
+      return false;
+    }
+    const date = payment.date ? ' on ' + LMS.formatDate(payment.date) : '';
+    return confirm('Delete the payment of ' + LMS.formatCurrency(payment.amount) + date + '?');
+  },
   async confirmAction(message = 'Enter your admin password:') {
     const owner = LMS.DB.localLoad('owner');
     if (owner?.credential || owner?.password) return this.verify(prompt(message) || '');

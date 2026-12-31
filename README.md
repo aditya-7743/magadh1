@@ -4,7 +4,7 @@ Library management app with Neon PostgreSQL storage, Firebase Google sign-in and
 
 ## Run locally
 
-Run `python serve_local.py` from this workspace, then open http://127.0.0.1:8000/.
+Run `python serve_local.py` from this workspace, then open http://localhost:8000/ for Google sign-in.
 The frontend uses the authenticated hosted SQL API, so localhost and the online website share the same library data.
 
 ## Publish
@@ -17,7 +17,7 @@ Never publish `server/`, `migration/`, `.private-migration/`, `.env` files, cred
 - Library records are stored in PostgreSQL; Firebase is used for Google authentication.
 - Photos load on demand. Edits are saved in an offline outbox and sent as atomic SQL operations.
 - Conflicting edits are retained for review; failed requests do not silently discard local changes.
-- Settings can export a complete JSON backup including photos and archived payment history. JSON is the portable backup format, not the live database.
+- Settings can export a JSON backup of the data saved on the server, including photos and archived payment history. If some edits are still waiting to sync, the `saved_data_only` file excludes those edits. The pending edits stay on the device for retry.
 - Full replacement restores require a protected server import. The browser does not overwrite the live SQL database from an arbitrary backup.
 - The original migration source and isolated staging schema remain separate from live records.
 

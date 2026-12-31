@@ -1423,3 +1423,12 @@ tbody tr:hover { background: var(--bg-hover); }
 .sync-issue .btn { justify-self: start; }
 .sync-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: .75rem; }
 .sync-record-json { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.staff-status { margin-bottom: 1rem; padding: .8rem 1rem; border: 1px solid var(--border-color); border-left: 4px solid #c88216; border-radius: 10px; background: var(--bg-card); overflow-wrap: anywhere; }
+.workspace-main > .staff-status:not(:has(.sync-review)) { position: sticky; top: 70px; z-index: 25; }
+@media (max-width: 900px) { .workspace-main > .staff-status:not(:has(.sync-review)) { top: 64px; } }
+.staff-status-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1rem; }
+.staff-status-row p { margin: .2rem 0 0; }
+.staff-status-details { margin-top: .5rem; font-size: .85rem; }
+.staff-status-details summary { cursor: pointer; }
+.staff-saved-list { list-style: none; padding: 0; margin: 0; }
+.staff-saved-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; padding: .65rem 0; border-bottom: 1px solid var(--border-color); }

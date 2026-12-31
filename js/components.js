@@ -265,14 +265,41 @@ LMS.useSyncStatus = () => {
 };
 LMS.SyncStatus = () => {
   const status = LMS.useSyncStatus();
-  const text = status.error ? 'Save / sync needs attention' : status.saving ? 'Saving…' : !status.uid ? 'Local Mode' : status.pending ? `${status.pending} pending sync` : !status.online || !status.connected ? 'Cloud offline' : 'Cloud connected';
-  return html`<span role="status" class=${status.error ? 'text-red-500' : 'text-xs'}>${text}</span>`;
+  const text = status.error || !status.online || !status.connected ? '' : status.saving ? 'Saving…' : status.pending ? 'Waiting to save' : 'Connected';
+  return text && html`<span class="text-xs">${text}</span>`;
 };
+LMS.StaffStatus = ({ title, message, action, onAction, busy = false, children }) => html`
+  <section class="staff-status" aria-label="Library status">
+    <div class="staff-status-row">
+      <div role="status"><strong>${title}</strong>${message && html`<p>${message}</p>`}</div>
+      ${action && html`<button type="button" class="btn btn-secondary btn-sm" disabled=${busy} onClick=${onAction}>${action}</button>`}
+    </div>
+    ${children}
+  </section>`;
+
 LMS.SaveStatusPanel = () => {
   const status = LMS.useSyncStatus();
   const [review, setReview] = useState(false);
+  if (LMS.DB.sqlMode) {
+    const blocked = !status.online || !status.connected && !!status.uid;
+    if (!status.error && !blocked) return null;
+    const canReview = status.issues > 0 && LMS.Auth.hasSession();
+    const retry = async () => {
+      try { await LMS.DB.flush(); await LMS.DB.restoreConnection?.(); }
+      catch (error) { LMS.DB.fail(error); }
+    };
+    return html`<${LMS.StaffStatus}
+      title=${blocked ? 'Connection unavailable' : status.saveError ? 'Saving needs attention' : 'A save needs correction'}
+      message=${blocked ? 'Check Wi-Fi or mobile data. Saves already on this device will wait.'
+        : status.saveError ? 'Try saving again. If it still fails, ask the manager.' : 'Open the affected entry to see what to change.'}
+      action=${blocked || status.saveError ? 'Try again' : review ? 'Hide entries' : 'See what to fix'}
+      busy=${LMS.DB.processing} onAction=${blocked || status.saveError ? retry : () => setReview(!review)}>
+      ${canReview && (blocked || status.saveError) && html`<button type="button" class="text-link" onClick=${() => setReview(!review)}>${review ? 'Hide entries' : 'See what to fix'}</button>`}
+      ${review && canReview && html`<${LMS.SyncReview} />`}
+      ${status.saveError && !blocked && html`<details class="staff-status-details"><summary>Details for manager</summary><p>${status.saveError}</p></details>`}
+    </${LMS.StaffStatus}>`;
+  }
   if (!status.error) return null;
-  if (LMS.DB.sqlMode) return html`<div class="card p-4 m-4" role="alert" style=${{ border: '2px solid #ef4444' }}><p>${status.error}</p><button class="btn btn-secondary btn-sm" disabled=${LMS.DB.processing} onClick=${async () => { try { await LMS.DB.flush(); await LMS.DB.processOfflineQueue({ retryIssues: true }); } catch (error) { LMS.DB.fail(error); } }}>Retry save / sync</button><${LMS.SyncReview} /></div>`;
   const conflict = status.error.startsWith('Cloud changed');
   return html`<div class="card p-4 m-4" role="alert" style=${{ position: 'relative', zIndex: 100, border: '2px solid #ef4444' }}>
     <p>${status.error}</p>
@@ -321,12 +348,13 @@ LMS.SkeletonDashboard = () => {
 
 // Bottom Status Bar with Backup Timer
 LMS.BottomStatusBar = () => {
-  const { students, payments, halls, shifts, settings, activityLog, showToast } = useContext(LMS.AppContext);
+  const { students, halls, shifts, showToast } = useContext(LMS.AppContext);
   const [countdown, setCountdown] = useState(300);
   const [backupStatus, setBackupStatus] = useState('idle'); // 'idle' | 'done' | 'backing'
   const [lastBackup, setLastBackup] = useState(null);
   const [localBackupDir, setLocalBackupDir] = useState(null);
   const backupActionRef = useRef(null);
+  const backupInProgress = useRef(false);
 
   // Load directory handle from IndexedDB (can't be stored in localStorage)
   useEffect(() => {
@@ -353,36 +381,44 @@ LMS.BottomStatusBar = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const performBackup = async () => {
-    setBackupStatus('backing');
+  const performBackup = async (manual = false) => {
+    if (backupInProgress.current) return;
+    backupInProgress.current = true;
+    const syncOnly = LMS.DB.sqlMode && !manual && !localBackupDir;
+    if (!syncOnly) setBackupStatus('backing');
     try {
-      // Backup to cloud (Exclude large lists, they sync granularly)
-      if (LMS.DB.isConfigured && LMS.DB.userId) {
-        await LMS.DB.syncLocalToCloud();
+      if (syncOnly) { await LMS.DB.syncLocalToCloud(); return; }
+      let backup;
+      if (LMS.DB.sqlMode) {
+        if (localBackupDir) {
+          backup = await LMS.DB.prepareSqlBackup();
+          await saveToLocalDirectory(backup);
+        } else backup = await LMS.DB.exportBackup();
+      } else {
+        if (LMS.DB.isConfigured && LMS.DB.userId) {
+          await LMS.DB.syncLocalToCloud();
+        }
+        if (localBackupDir) await saveToLocalDirectory();
       }
-
-      // Backup to local directory if set
-      if (localBackupDir) {
-        await saveToLocalDirectory();
-      }
-
       setLastBackup(new Date());
       setBackupStatus('done');
       setTimeout(() => setBackupStatus('idle'), 5000);
+      if (manual && backup) showToast(backup.pendingExcluded
+        ? 'Backup ready. Changes still waiting to save are not in this file.' : 'Backup ready.', 'success');
     } catch (err) {
       console.error('Backup failed:', err);
       setBackupStatus('idle');
-    }
+      if (manual) showToast('Backup failed. Check your connection and try again.', 'error');
+    } finally { backupInProgress.current = false; }
   };
   backupActionRef.current = performBackup;
 
-  const saveToLocalDirectory = async () => {
+  const saveToLocalDirectory = async backup => {
     // Use File System Access API if available
     if (localBackupDir && typeof localBackupDir.getFileHandle === 'function') {
       try {
-        let data;
-        if (LMS.DB.sqlMode) data = await LMS.DB.completeSqlBackup();
-        else {
+        let data = backup?.data;
+        if (!backup) {
           await LMS.DB.flush();
           data = {};
           for (const key of ['students','payments','halls','shifts','settings','activityLog','attendance','expenses','pendingWork','_paymentDeletions','_inactiveFirstSeen']) {
@@ -391,7 +427,7 @@ LMS.BottomStatusBar = () => {
           }
           data.exportDate = new Date().toISOString();
         }
-        const fileName = LMS.DB.sqlMode ? 'magadh_SQL_backup_' + LMS.today() + '.json' : 'magadh_data_backup.json';
+        const fileName = backup?.name || 'magadh_data_backup_' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
         const fileHandle = await localBackupDir.getFileHandle(fileName, { create: true });
         const writable = await fileHandle.createWritable();
         await writable.write(JSON.stringify(data, null, 2));
@@ -473,11 +509,11 @@ LMS.BottomStatusBar = () => {
           <span class="backup-timer">${formatLastBackup()}</span>
         `}
         
-        <span class="countdown-timer">
+        ${(!LMS.DB.sqlMode || localBackupDir) && html`<span class="countdown-timer">
           Next: <strong>${formatCountdown(countdown)}</strong>
-        </span>
+        </span>`}
 
-        <button class="backup-now-btn" onClick=${performBackup} disabled=${backupStatus === 'backing'}>
+        <button class="backup-now-btn" onClick=${() => performBackup(true)} disabled=${backupStatus === 'backing'}>
           Backup Now
         </button>
       </div>

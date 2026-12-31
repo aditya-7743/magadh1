@@ -147,6 +147,46 @@ LMS.TopNavbar = ({ currentPage, setCurrentPage = () => {}, onLogout, isMobileOpe
 // ... (omitted)
 
 // ==================== MAIN APP ====================
+LMS.PageErrorBoundary = class extends React.Component {
+  constructor(props) { super(props); this.state = { failed: false }; }
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return html`<${LMS.StaffStatus} title="This page could not open"
+      message="Try opening it again. If it still fails, ask the manager."
+      action="Try again" onAction=${() => this.setState({ failed: false })} />`;
+  }
+};
+
+LMS.SavedLibrary = ({ snapshot, page }) => {
+  const [search, setSearch] = useState('');
+  const [limit, setLimit] = useState(50);
+  if (page === 'dashboard') return html`<section class="card p-4 space-y-3">
+    <p>Showing the copy saved on this device. You can look up a student or payment while waiting for the connection.</p>
+    <div class="flex flex-wrap gap-3"><a class="btn btn-secondary" href=${LMS.pageUrl('students')}>View saved students</a>
+      <a class="btn btn-secondary" href=${LMS.pageUrl('payments')}>View saved payments</a></div>
+  </section>`;
+  if (!['students', 'payments'].includes(page)) return html`<p>Connect to the library to use this page.</p>`;
+  const studentsById = new Map(snapshot.students.map(student => [student.id, student]));
+  const rows = page === 'students' ? snapshot.students : [...snapshot.payments].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  const person = row => page === 'students' ? row : studentsById.get(row.studentId);
+  const query = search.trim().toLowerCase();
+  const matches = rows.filter(row => {
+    const student = person(row);
+    return [student?.name || row.studentName, student?.rollNo || row.rollNo].some(value => String(value ?? '').toLowerCase().includes(query));
+  });
+  return html`<section class="card p-4 space-y-3">
+    <label class="block">Search by name or roll number<input class="input-field" type="search" value=${search}
+      onInput=${event => { setSearch(event.target.value); setLimit(50); }} /></label>
+    ${matches.length ? html`<ul class="staff-saved-list">${matches.slice(0, limit).map(row => {
+      const student = person(row);
+      return html`<li key=${row.id}><strong>${student?.name || row.studentName || 'Student'}${student?.rollNo || row.rollNo ? ' · Roll ' + (student?.rollNo || row.rollNo) : ''}</strong>
+        ${page === 'payments' && html`<span>${LMS.formatCurrency(row.amount)}${row.date ? ' · ' + LMS.formatDate(row.date) : ''}${row.archived ? ' · Archived' : ''}</span>`}</li>`;
+    })}</ul>` : html`<p>No matching entries in the saved copy.</p>`}
+    ${matches.length > limit && html`<button type="button" class="btn btn-secondary btn-sm" onClick=${() => setLimit(limit + 50)}>Show more</button>`}
+  </section>`;
+};
+
 LMS.App = () => {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const route = LMS.useRoute();
@@ -205,7 +245,7 @@ LMS.App = () => {
   const setStudents = setters.students, setHalls = setters.halls, setShifts = setters.shifts,
     setSettings = setters.settings, setPendingWork = setters.pendingWork, setExpenses = setters.expenses;
   useEffect(() => {
-    if (loading || !isLoggedIn || LMS.DB.switching || LMS.validDate(settings.attendanceAlerts?.trackingStartedOn)) return;
+    if (loading || !isLoggedIn || LMS.DB.switching || LMS.DB.sqlMode && !LMS.DB.sqlAuthorized || LMS.validDate(settings.attendanceAlerts?.trackingStartedOn)) return;
     // Persist a baseline once, so missing historical attendance is not treated as absence.
     setSettings(previous => LMS.validDate(previous.attendanceAlerts?.trackingStartedOn) ? previous : ({ ...previous, attendanceAlerts: {
       ...LMS.attendanceAlertConfig(previous), trackingStartedOn: LMS.today()
@@ -220,10 +260,10 @@ LMS.App = () => {
   const handleLogin = () => { refreshStateFromLocal(); addLog('Owner logged in'); };
   const handleLogout = async () => {
     setInspectedStudentId(null);
-    addLog('Owner logged out');
-    LMS.Auth.endSession(); setIsLoggedIn(false);
+    if (LMS.Auth.hasSession()) { addLog('Owner logged out'); LMS.Auth.endSession(); }
+    setIsLoggedIn(false);
     await LMS.DB.signOut();
-    LMS.Auth.endSession(); setIsLoggedIn(false);
+    setIsLoggedIn(false);
   };
 
   const contextValue = {
@@ -245,7 +285,13 @@ LMS.App = () => {
     openAttendanceAlertSettings: () => { setAttendanceSettingsRequest(n => n + 1); setCurrentPage('settings'); }
   };
 
-  if (loading) {
+  const currentUser = LMS.DB.auth?.currentUser;
+  const waitingForCloud = LMS.DB.sqlMode && currentUser && !LMS.DB.sqlAuthorized &&
+    !['INVALID_SESSION', 'ADMIN_ACCESS_REQUIRED', 'SIGN_IN_REQUIRED', 'DATASET_CHANGED'].includes(LMS.DB.connectionErrorCode);
+  const snapshot = LMS.DB.offlineLibrary;
+  const savedLibrary = snapshot?.uid === currentUser?.uid && snapshot?.expiresAt > Date.now() ? snapshot : null;
+
+  if (loading && !waitingForCloud) {
     return html`<${LMS.AppContext.Provider} value=${contextValue}>
     <div class="app-shell">
       <${LMS.TopNavbar} currentPage=${currentPage} />
@@ -259,11 +305,7 @@ LMS.App = () => {
     </${LMS.AppContext.Provider}>`;
   }
 
-  if (!isLoggedIn && LMS.DB.sqlMode && LMS.DB.auth?.currentUser && !LMS.DB.sqlAuthorized &&
-      !['INVALID_SESSION', 'ADMIN_ACCESS_REQUIRED', 'SIGN_IN_REQUIRED'].includes(LMS.DB.connectionErrorCode)) {
-    return html`<div class="card m-6 space-y-4"><h2>Reconnecting to your library…</h2><p>Your saved login is retained. Check your internet connection and retry.</p><${LMS.SaveStatusPanel} /><button class="btn btn-primary" disabled=${LMS.DB.switching} onClick=${() => LMS.DB.restoreConnection?.()}>Retry connection</button></div>`;
-  }
-  if (!isLoggedIn) return html`<div><${LMS.SaveStatusPanel} /><${LMS.LoginPage} onLogin=${handleLogin} /></div>`;
+  if (!isLoggedIn && !waitingForCloud) return html`<div><${LMS.SaveStatusPanel} /><${LMS.LoginPage} onLogin=${handleLogin} /></div>`;
 
   const renderPage = () => {
     switch (currentPage) {
@@ -292,25 +334,35 @@ LMS.App = () => {
       />
 
       <main class="workspace-main" id="main-content" onClick=${() => isMobileMenuOpen && setIsMobileMenuOpen(false)}>
+        ${waitingForCloud ? html`<${LMS.StaffStatus}
+          title=${LMS.DB.switching ? 'Connecting to the library' : 'Could not connect to the library'}
+          message=${LMS.DB.switching ? LMS.DB.connectionStep : savedLibrary
+            ? 'You can view saved entries. Reconnect to make changes.' : 'Check Wi-Fi or mobile data, then try again.'}
+          action="Try again" busy=${LMS.DB.switching} onAction=${() => LMS.DB.restoreConnection?.()}>
+          ${!LMS.DB.switching && LMS.DB.error && html`<details class="staff-status-details"><summary>Details for manager</summary>
+            <p>${LMS.DB.connectionStep}</p><p>${LMS.DB.error}</p></details>`}
+        </${LMS.StaffStatus}>` : html`<${LMS.SaveStatusPanel} />`}
         <h1 class="workspace-page-title">${LMS.PAGE_META[currentPage]?.[0]}</h1>
-        <${LMS.SaveStatusPanel} />
         <div class="module-content page-enter" data-page=${currentPage} key=${currentPage}>
-          ${renderPage()}
+          <${LMS.PageErrorBoundary} key=${currentPage}>
+            ${waitingForCloud ? savedLibrary ? html`<${LMS.SavedLibrary} key=${currentPage} snapshot=${savedLibrary} page=${currentPage} />`
+              : html`<p>Library entries will appear here once this device is connected.</p>` : renderPage()}
+          </${LMS.PageErrorBoundary}>
         </div>
       </main>
 
-      <${LMS.Chatbot} />
-      ${inspectedStudentId && html`<${LMS.StudentInspector} key=${inspectedStudentId} studentId=${inspectedStudentId} onClose=${() => setInspectedStudentId(null)} />`}
-      <${LMS.BottomStatusBar} />
+      ${!waitingForCloud && html`<${LMS.Chatbot} />`}
+      ${!waitingForCloud && inspectedStudentId && html`<${LMS.StudentInspector} key=${inspectedStudentId} studentId=${inspectedStudentId} onClose=${() => setInspectedStudentId(null)} />`}
+      ${!waitingForCloud && html`<${LMS.BottomStatusBar} />`}
       <${LMS.AppUpdateNotice} />
       ${toast && html`<${LMS.Toast} message=${toast.message} type=${toast.type} onClose=${() => setToast(null)} />`}
-      <${LMS.Screensaver} />
+      ${!waitingForCloud && html`<${LMS.Screensaver} />`}
     </div>
   </${LMS.AppContext.Provider}>`;
 };
 
 // ==================== MOUNT ====================
-ReactDOM.createRoot(document.getElementById('root')).render(html`<${LMS.App} />`);
+ReactDOM.createRoot(document.getElementById('root')).render(html`<${LMS.PageErrorBoundary}><${LMS.App} /></${LMS.PageErrorBoundary}>`);
 
 // ==================== SERVICE WORKER REGISTRATION ====================
 if ('serviceWorker' in navigator) {

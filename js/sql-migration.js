@@ -38,14 +38,20 @@ LMS.SqlMigrationPanel = () => {
   const exportSnapshot=async()=>{
     setExporting(true);
     try {
-      const result=await LMS.exportSqlMigrationSnapshot();
-      showToast('Complete export downloaded. Includes '+result.inactiveStudents+' inactive students.','success');
+      if (LMS.DB.sqlMode) {
+        const backup = await LMS.DB.exportBackup();
+        showToast(backup.pendingExcluded
+          ? 'Backup ready. Changes still waiting to save are not in this file.' : 'Backup ready.', 'success');
+      } else {
+        const result=await LMS.exportSqlMigrationSnapshot();
+        showToast('Complete export downloaded. Includes '+result.inactiveStudents+' inactive students.','success');
+      }
     } catch(error) { showToast(error.message,'error'); }
     finally { setExporting(false); }
   };
   return html`<section class="card sql-migration-panel">
     <div class="section-heading"><div><h3>${LMS.DB.sqlMode ? 'SQL backup · Complete data export' : 'Move to SQL · Complete data export'}</h3><p>Include the latest attendance, deactivations, photos and payment history.</p></div><${LMS.Icons.Cloud} /></div>
     <p class="profile-help">${students.length} students · ${students.filter(student=>student.isActive===false).length} inactive. ${LMS.DB.sqlMode ? 'Connected to PostgreSQL. Exports include photos and complete history.' : 'SQL migration is being prepared; this app still uses its current storage.'}</p>
-    <${LMS.Button} disabled=${exporting} onClick=${exportSnapshot}><${LMS.Icons.Download} />${exporting ? 'Preparing export…' : LMS.DB.sqlMode ? 'Download complete backup' : 'Export latest data for SQL'}</${LMS.Button}>
+    <${LMS.Button} disabled=${exporting} onClick=${exportSnapshot}><${LMS.Icons.Download} />${exporting ? 'Preparing export…' : LMS.DB.sqlMode ? 'Download saved data' : 'Export latest data for SQL'}</${LMS.Button}>
   </section>`;
 };

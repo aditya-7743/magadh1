@@ -11,18 +11,34 @@ LMS.SqlApi = {
     if (!user) throw new Error('Sign in with the library admin Google account.');
     const url = new URL('/api/' + path, LMS.SQL_CONFIG.apiUrl);
     for (const [key, value] of Object.entries(query)) if (value !== null && value !== undefined && value !== '') url.searchParams.set(key, String(value));
-    const send = async refresh => fetch(url, {
-      method, signal, cache: 'no-store', credentials: 'omit',
-      headers: { Authorization: 'Bearer ' + await user.getIdToken(refresh),
-        ...(path === 'session' ? {} : await LMS.AccountAccess?.headers() || {}),
+    const send = async refresh => {
+      const headers = { Authorization: 'Bearer ' + await user.getIdToken(refresh),
+        ...(['session', 'backup'].includes(path) ? {} : await LMS.AccountAccess?.headers() || {}),
         ...(accountsIdentity ? { 'X-Accounts-Identity': accountsIdentity } : {}),
         ...(path === 'session' || !LMS.DB.sqlDataset ? {} : { 'X-Library-Dataset': LMS.DB.sqlDataset }),
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) })
-    });
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) };
+      const requestBody = body === undefined ? undefined : JSON.stringify(body);
+      return fetch(url, {
+        method, signal, cache: 'no-store', credentials: 'omit',
+        headers, body: requestBody
+      }).catch(cause => {
+        if (signal?.aborted || !(cause instanceof TypeError)) throw cause;
+        const error = new Error(navigator.onLine
+          ? 'This browser could not reach the library server. Try Wi-Fi or mobile data, then retry.'
+          : 'This device is offline. Connect to the internet and try again.', { cause });
+        error.code = 'LIBRARY_NETWORK_ERROR';
+        throw error;
+      });
+    };
     let response = await send(false);
     if (response.status === 401) response = await send(true);
-    const result = await response.json();
+    let result;
+    try {
+      result = await response.json();
+    } catch (cause) {
+      if (!(cause instanceof SyntaxError)) throw cause;
+      throw new Error(`The library server returned an unexpected response (HTTP ${response.status}). Try again shortly.`, { cause });
+    }
     if (!response.ok) {
       const messages = {
         INVALID_PAYMENT: 'This payment was rejected: check the amount, discount and stored date in Review & correct. Nothing has been discarded.',
@@ -67,7 +83,13 @@ LMS.SqlApi = {
         ORIGIN_NOT_ALLOWED: 'This website has not been enabled for SQL access.'
       };
       const error = new Error(messages[result.error] || ('SQL save could not finish (' + (result.error || response.status) + '). Pending changes remain on this device.'));
-      if (result.error === 'DATASET_CHANGED') { LMS.DB.sqlAuthorized = false; LMS.Auth.endSession(); LMS.DB.notify('auth'); }
+      if (result.error === 'DATASET_CHANGED') {
+        LMS.DB.sqlAuthorized = false;
+        LMS.DB.offlineLibrary = null;
+        LMS.DB.connectionErrorCode = result.error;
+        LMS.Auth.endSession();
+        LMS.DB.notify('auth');
+      }
       if (result.error === 'ACCOUNTS_SIGN_IN_REQUIRED') LMS.AccountAccess?.clear();
       error.code = result.error; error.status = response.status; error.details = result.details; throw error;
     }

@@ -63,7 +63,14 @@ LMS.LoginPage = ({ onLogin }) => {
             if (!LMS.Auth.startSession('google')) throw new Error('Cannot save login session.');
             await LMS.DB.flush();
             onLogin();
-        } catch (error) { setError(error.message); setLoading(false); }
+        } catch (error) {
+            if (error.code === 'auth/unauthorized-domain' && window.location.hostname === '127.0.0.1') {
+                const localUrl = new URL(window.location.href);
+                localUrl.hostname = 'localhost';
+                setError(html`Google sign-in is enabled at <a class="underline" href=${localUrl.href}>${localUrl.origin}</a>. Open that address and sign in again.`);
+            } else setError(error.message);
+            setLoading(false);
+        }
     };
 
     const libraryName = LMS.DB.localLoad('settings', {}).libraryName || LMS.DEFAULT_SETTINGS.libraryName;

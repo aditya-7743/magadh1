@@ -2,7 +2,50 @@
 (() => {
   if (!LMS.SQL_CONFIG?.enabled) return;
   const db = LMS.DB, lists = ['students', 'payments', 'halls', 'shifts', 'activityLog', 'expenses', 'pendingWork'];
+  const collectionNames = { students: 'students', payments: 'payments', halls: 'halls', shifts: 'shifts',
+    activityLog: 'activity history', expenses: 'expenses', pendingWork: 'pending work' };
+  const datasetName = /^[a-z][a-z0-9_]{0,62}$/;
+  const offlineErrors = new Set(['LIBRARY_NETWORK_ERROR', 'LIBRARY_SYNC_TIMEOUT', 'auth/network-request-failed']);
+  const cacheHint = uid => 'lms_last_library_dataset:' + uid;
+
+  // Look up saved data separately so a failed connection cannot change the active save scope.
+  db.readOfflineLibrary = async function(user) {
+    const dataset = localStorage.getItem(cacheHint(user.uid));
+    if (!datasetName.test(dataset || '')) return null;
+    const scope = 'sql:' + user.uid + ':' + dataset;
+    const saved = await LMS.Store.readScope(scope);
+    const session = saved.session;
+    if (this.auth?.currentUser?.uid !== user.uid || !saved._sqlInitialized || !session?.loggedIn ||
+        session.method !== 'google' || session.scope !== scope || !(session.expiresAt > Date.now())) return null;
+    const students = [], payments = [];
+    for (const [key, value] of Object.entries(saved)) {
+      if (!value?.id || value._deleted) continue;
+      if (key.startsWith('students/')) students.push(value);
+      if (key.startsWith('payments/')) payments.push(value);
+    }
+    return { uid: user.uid, expiresAt: session.expiresAt, students, payments };
+  };
   const originalStage = db.stage.bind(db), originalOpenScope = db.openScope.bind(db), originalSignIn = db.signInWithGoogle.bind(db);
+  const loadSyncPage = async (path, query) => {
+    const controller = new AbortController();
+    let timer;
+    try {
+      const deadline = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('The library server took too long to respond. Try the connection again.');
+          error.code = 'LIBRARY_SYNC_TIMEOUT';
+          reject(error);
+          controller.abort();
+        }, 30000);
+      });
+      return await Promise.race([deadline, LMS.SqlApi.request(path, { query, signal: controller.signal })]);
+    } finally { clearTimeout(timer); }
+  };
+  const reportConnectionStep = message => {
+    if (!db.switching) return;
+    db.connectionStep = message;
+    db.notify('status');
+  };
   let poll, pulling = false;
   db.sqlMode = true;
   db.sqlAuthorized = false;
@@ -10,9 +53,13 @@
   db.status = function() {
     const status = originalStatus();
     const issues = this.localLoad('offline_queue', []).filter(item => item.syncIssue).length;
-    return { ...status, issues, error: status.error || (issues ? `${issues} pending save(s) need review. Other independent updates continue syncing.` : '') };
+    return { ...status, issues, saveError: status.error, error: status.error || (issues ? `${issues} save(s) need attention.` : '') };
   };
-  db.signInWithGoogle = async function() { const user = await originalSignIn(); if (user) await LMS.SqlApi.request('session'); return user; };
+  db.signInWithGoogle = async function() {
+    const user = await originalSignIn();
+    if (user && !this.sqlAuthorized) throw new Error(this.error || 'Could not connect to the library after Google sign-in.');
+    return user;
+  };
   db.recoverReceipts = async () => {}; // Archived receipts are preserved and combined by the billing engine.
   db.stage = function(key, value, cloud = true, options) {
     if (key === 'owner') cloud = false; // Local convenience settings never grant API access.
@@ -23,12 +70,17 @@
   db.boot = async function() {
     await originalOpenScope('sql:signed-out');
     this.init();
-    await this.initialAuth;
     const restoreConnection = () => {
       if (!this.sqlAuthorized && this.auth?.currentUser && !this.switching) {
-        this.authReady = (this.authReady || Promise.resolve()).then(() => this.changeUser(this.auth.currentUser)).catch(error => this.fail(error));
+        this.authReady = (this.authReady || Promise.resolve()).then(() => {
+          if (!this.sqlAuthorized && this.auth?.currentUser) return this.changeUser(this.auth.currentUser);
+        }).catch(error => this.fail(error));
         return this.authReady;
-      } else return this.processOfflineQueue();
+      }
+      if (this.sqlAuthorized && !this.connected) {
+        return this.pullSqlChanges().then(() => this.processOfflineQueue()).catch(error => this.fail(error));
+      }
+      return this.processOfflineQueue();
     };
     this.restoreConnection = restoreConnection;
     window.addEventListener('online', () => { this.isOnline = true; restoreConnection(); });
@@ -40,17 +92,23 @@
       await originalOpenScope(this.scope);
       this.processOfflineQueue();
     };
+    await this.initialAuth;
   };
   db.changeUser = async function(user) {
     clearInterval(poll);
     await this.flush();
-    this.switching = true; this.notify('status');
+    this.switching = true;
     this.userId = user?.uid || null; this.connected = false; this.authResolved = true; this.sqlAuthorized = false;
+    this.connectionStep = '';
+    this.offlineLibrary = null;
     try {
       if (user) {
-        const session = await LMS.SqlApi.request('session');
-        if (!/^[a-z][a-z0-9_]{0,62}$/.test(session.dataset || '')) throw new Error('SQL update is in progress. Please refresh shortly.');
+        reportConnectionStep('Verifying your library account…');
+        const session = await loadSyncPage('session');
+        if (!datasetName.test(session.dataset || '')) throw new Error('Library is being updated. Try again in a moment.');
         this.sqlDataset = session.dataset;
+        try { localStorage.setItem(cacheHint(user.uid), session.dataset); } catch {}
+        reportConnectionStep('Opening this browser’s saved library data…');
         await originalOpenScope('sql:' + user.uid + ':' + session.dataset);
         if (this.localLoad('_sqlInitialized', false)) await this.pullSqlChanges();
         else await this.syncCloudToLocal();
@@ -63,6 +121,9 @@
     } catch (error) {
       this.connectionErrorCode = error.code;
       this.fail(error);
+      if (user && offlineErrors.has(error.code)) {
+        try { this.offlineLibrary = await this.readOfflineLibrary(user); } catch {}
+      }
       // Temporary network/sync failures must not erase the fixed seven-day login.
       if (['INVALID_SESSION', 'ADMIN_ACCESS_REQUIRED', 'SIGN_IN_REQUIRED'].includes(error.code)) LMS.Auth?.endSession();
       throw error;
@@ -79,22 +140,26 @@
     pulling = true;
     const scope = this.scope;
     try {
-      const bootstrap = await LMS.SqlApi.request('bootstrap');
+      reportConnectionStep('Loading library settings…');
+      const bootstrap = await loadSyncPage('bootstrap');
       for (const [key, value] of Object.entries(bootstrap.documents)) if (value !== null) await this.acceptRemote(key, value, scope);
       // Bounded requests omit media; photos are fetched only when displayed.
       for (const key of lists) {
         const records = []; let after = null;
         do {
-          const page = await LMS.SqlApi.request('records/' + key, { query: { after, limit: 100 } });
+          reportConnectionStep(`Loading ${collectionNames[key]}${records.length ? ` (${records.length} loaded)` : ''}…`);
+          const page = await loadSyncPage('records/' + key, { after, limit: 100 });
           records.push(...page.items); after = page.next;
         } while (after && scope === this.scope);
         if (scope !== this.scope) return false;
         await this.acceptRemote(key, records, scope);
       }
-      const attendance = {}; let cursor = null;
+      const attendance = {}; let cursor = null, attendanceLoaded = 0;
       do {
-        const page = await LMS.SqlApi.request('attendance-records', { query: cursor || {} });
+        reportConnectionStep(`Loading attendance${attendanceLoaded ? ` (${attendanceLoaded} entries loaded)` : ''}…`);
+        const page = await loadSyncPage('attendance-records', cursor || {});
         for (const cell of page.items) (attendance[cell.day] ||= {})[cell.student] = cell.value;
+        attendanceLoaded += page.items.length;
         cursor = page.next;
       } while (cursor && scope === this.scope);
       await this.acceptRemote('attendance', attendance, scope);
@@ -109,7 +174,8 @@
     try {
       let page;
       do {
-        page = await LMS.SqlApi.request('changes', { query: { since: this.localLoad('_sqlWatermark', '0') } });
+        reportConnectionStep('Checking for recent changes…');
+        page = await loadSyncPage('changes', { since: this.localLoad('_sqlWatermark', '0') });
         if (scope !== this.scope) return;
         const grouped = new Map();
         for (const change of page.items) {
@@ -129,10 +195,13 @@
         this.stage('_sqlWatermark', page.next, false); await this.flush();
       } while (page.hasMore === true || page.hasMore === undefined && page.items.length === 200);
       this.connected = true;
+    } catch (error) {
+      if (scope === this.scope && offlineErrors.has(error.code)) this.connected = false;
+      throw error;
     } finally { pulling = false; this.notify('status'); }
   };
-  db.processOfflineQueue = async function({ retryIssues = false } = {}) {
-    if (!this.userId || !navigator.onLine || this.processing || this.switching) return false;
+  db.processOfflineQueue = async function({ retryIssueId } = {}) {
+    if (!this.sqlAuthorized || !this.userId || !navigator.onLine || this.processing || this.switching) return false;
     this.processing = true;
     const scope = this.scope;
     let queueChanged = false;
@@ -141,7 +210,12 @@
       await this.writing;
       if (scope !== this.scope) return false;
       this.cache.offline_queue = (await LMS.Store.readScope(scope)).offline_queue || [];
-      if (retryIssues) this.cache.offline_queue = await LMS.Store.commit(scope, [], queue => queue.map(item => { const copy = { ...item }; delete copy.syncIssue; return copy; }));
+      if (retryIssueId) this.cache.offline_queue = await LMS.Store.commit(scope, [], queue => queue.map(item => {
+        if (item.id !== retryIssueId || item.syncIssue?.code !== 'ACCOUNTS_SIGN_IN_REQUIRED') return item;
+        const copy = { ...item };
+        delete copy.syncIssue;
+        return copy;
+      }));
       while (scope === this.scope) {
         const operation = LMS.SyncQueue.plan(this.localLoad('offline_queue', [])).find(item => item.ready)?.operation;
         if (!operation) break;
@@ -177,10 +251,15 @@
         }
       }
       this.paymentSyncIssue = null;
-      this.error = ''; this.connected = true;
+      this.error = '';
+      if (queueChanged) this.connected = true;
       return this.localLoad('offline_queue', []).length === 0;
       });
-    } catch (error) { this.fail(error); return false; }
+    } catch (error) {
+      if (scope === this.scope && offlineErrors.has(error.code)) this.connected = false;
+      this.fail(error);
+      return false;
+    }
     finally { this.processing = false; if (queueChanged) this.channel?.postMessage({ scope }); this.notify('status'); }
   };
   db.syncLocalToCloud = async function() {
@@ -197,11 +276,49 @@
     await this.syncLocalToCloud();
     return LMS.SqlApi.backup();
   };
+  db.prepareSqlBackup = async function() {
+    const { scope, sqlDataset } = this;
+    const uid = this.auth?.currentUser?.uid;
+    const verifyScope = () => {
+      if (!uid || !sqlDataset || this.auth?.currentUser?.uid !== uid || this.scope !== scope ||
+          this.sqlDataset !== sqlDataset || !this.sqlAuthorized || this.switching) {
+        throw new Error('Sign in to the same library account and try the backup again.');
+      }
+    };
+    verifyScope();
+    let pendingExcluded = false, timer;
+    try {
+      // Give independent saves a chance to finish. A blocked save or a slow sync
+      // must not prevent export of the server snapshot or cancel its pending edits.
+      const finished = await Promise.race([this.syncLocalToCloud(), new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), 8000);
+      })]);
+      pendingExcluded = finished === null || !finished && (this.processing || this.pending.length > 0 || !!this.error);
+    } catch {
+      pendingExcluded = true;
+    } finally { clearTimeout(timer); }
+    verifyScope();
+    const hasPending = () => this.pending.length > 0 || this.localLoad('offline_queue', []).length > 0;
+    pendingExcluded ||= hasPending();
+    const data = await LMS.SqlApi.backup();
+    verifyScope();
+    pendingExcluded ||= hasPending();
+    const tag = pendingExcluded ? 'saved_data_only' : 'backup';
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    return { data, pendingExcluded, name: `library_sql_${tag}_${timestamp}_${crypto.randomUUID()}.json` };
+  };
+  LMS.sqlBackupDownload = ({ data, name }) => ({ name,
+    url: URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })) });
+  LMS.startBackupDownload = ({ url, name }) => {
+    const link = document.createElement('a');
+    link.href = url; link.download = name;
+    document.body.appendChild(link); link.click(); link.remove();
+  };
   db.exportBackup = async function() {
-      const data = await this.completeSqlBackup();
-      const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
-      const link = document.createElement('a'); link.href = url;
-      link.download = 'library_sql_backup_' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
-      document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    const backup = await this.prepareSqlBackup();
+    const file = LMS.sqlBackupDownload(backup);
+    try { LMS.startBackupDownload(file); }
+    finally { setTimeout(() => URL.revokeObjectURL(file.url), 60000); }
+    return { pendingExcluded: backup.pendingExcluded };
   };
 })();

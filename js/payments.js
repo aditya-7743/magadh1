@@ -248,15 +248,11 @@ LMS.PaymentManagement = () => {
     resetForm();
   };
 
-  const handleDelete = async (p) => {
-    if (!await LMS.Auth.confirmAction()) { showToast('Authentication failed', 'error'); return; }
-    if (confirm('Delete this payment?')) {
-      setPayments(prev => prev.filter(x => x.id !== p.id));
-
-
-      addLog('Deleted payment');
-      showToast('Payment deleted!', 'success');
-    }
+  const handleDelete = payment => {
+    if (!LMS.Auth.confirmPaymentDeletion(payment, showToast)) return;
+    setPayments(prev => prev.filter(item => item.id !== payment.id));
+    addLog('Deleted payment');
+    showToast('Payment deleted!', 'success');
   };
 
   const resetForm = () => {
