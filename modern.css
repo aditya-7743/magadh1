@@ -1432,3 +1432,7 @@ tbody tr:hover { background: var(--bg-hover); }
 .staff-status-details summary { cursor: pointer; }
 .staff-saved-list { list-style: none; padding: 0; margin: 0; }
 .staff-saved-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .2rem 1rem; padding: .65rem 0; border-bottom: 1px solid var(--border-color); }
+.settings-website-update { display: flex; align-items: center; gap: 1rem; padding: 1rem 1.25rem; border: 1px solid var(--border-color); border-left: 4px solid #6366f1; border-radius: 14px; background: var(--surface-soft); }
+.settings-website-update-icon { display: grid; place-items: center; flex: 0 0 44px; height: 44px; border-radius: 12px; background: var(--bg-card); color: var(--text-dark); }
+.settings-website-update h3 { margin: 0 0 .25rem; color: var(--text-secondary); font-size: .85rem; font-weight: 600; }
+.settings-website-update time { display: flex; flex-wrap: wrap; gap: .15rem .85rem; color: var(--text-dark); font-weight: 700; font-variant-numeric: tabular-nums; }

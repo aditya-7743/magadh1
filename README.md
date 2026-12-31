@@ -9,8 +9,10 @@ The frontend uses the authenticated hosted SQL API, so localhost and the online 
 
 ## Publish
 
-Publish only `index.html`, `styles.css`, `modern.css`, `sw.js`, `manifest.json`, `icon.svg`, `README.md`, and the application JavaScript files in `js/`.
+Publish only `index.html`, `styles.css`, `modern.css`, `sw.js`, `manifest.json`, `icon.svg`, `release.json`, `README.md`, and the application JavaScript files in `js/`.
 Never publish `server/`, `migration/`, `.private-migration/`, `.env` files, credentials, reports, or personal backups.
+
+GitHub Pages generates the timestamp in `release.json` during deployment. Set `library-release-time` in `index.html` when preparing a release so the Settings footer also has a timestamp for localhost or an offline first visit.
 
 ## Storage and backup
 

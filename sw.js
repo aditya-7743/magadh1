@@ -1,8 +1,9 @@
-const CACHE_NAME = 'lms-v84';
+const CACHE_NAME = 'lms-v85';
 const IS_LOCALHOST = ['127.0.0.1', 'localhost', '[::1]'].includes(self.location.hostname);
+const RELEASE_URL = new URL('release.json', self.registration.scope).href;
 self.addEventListener('message', event => { if (['ACTIVATE_UPDATE', 'SKIP_WAITING'].includes(event.data?.type)) event.waitUntil(self.skipWaiting()); });
 const assets = ['config', 'firebase-db', 'store', 'db-core', 'auth', 'utils', 'finance', 'records', 'icons', 'components', 'attendance-alerts', 'sql-migration', 'sql-api', 'sync-queue', 'sql-db', 'sync-review', 'accounts-access', 'cashbook', 'router', 'login', 'dashboard', 'students', 'seats', 'payments', 'accounts', 'dues', 'alerts', 'attendance', 'activity', 'settings', 'chatbot', 'screensaver', 'app'];
-const urls = ['./', './index.html', './styles.css?v=84', './modern.css?v=84', './icon.svg', './manifest.json', ...assets.map(name => './js/' + name + '.js?v=84')];
+const urls = ['./', './index.html', './styles.css?v=85', './modern.css?v=85', './icon.svg', './manifest.json', ...assets.map(name => './js/' + name + '.js?v=85')];
 const vendors = ['https://cdn.tailwindcss.com', 'https://unpkg.com/react@18/umd/react.production.min.js', 'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js', 'https://unpkg.com/htm@3/dist/htm.js', ...['app', 'database', 'auth'].map(name => 'https://www.gstatic.com/firebasejs/9.23.0/firebase-' + name + '-compat.js')];
 self.addEventListener('install', event => event.waitUntil((async () => {
   const cache = await caches.open(CACHE_NAME);
@@ -33,10 +34,11 @@ self.addEventListener('fetch', event => {
       catch { return await cache.match('./index.html'); }
     }
     // On localhost, prefer the source files over a previously cached release.
-    if (IS_LOCALHOST && local) {
+    if (IS_LOCALHOST && local || url.href === RELEASE_URL) {
       try {
         const response = await fetch(event.request, { cache: 'no-store' });
         if (response.ok) await cache.put(event.request, response.clone());
+        else if (url.href === RELEASE_URL) return await cache.match(event.request) || response;
         return response;
       } catch (error) {
         const offline = await cache.match(event.request);

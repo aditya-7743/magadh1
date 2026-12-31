@@ -1,6 +1,34 @@
 // ==================== SETTINGS.JS - Settings Page ====================
 window.LMS = window.LMS || {};
 
+LMS.WebsiteUpdate = () => {
+  const [updatedAt, setUpdatedAt] = useState(() => document.querySelector('meta[name="library-release-time"]')?.content);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch('./release.json', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(release => {
+        if (!controller.signal.aborted && Number.isFinite(Date.parse(release?.updatedAt))) setUpdatedAt(release.updatedAt);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  if (!Number.isFinite(Date.parse(updatedAt))) return null;
+  const updated = new Date(updatedAt);
+  const timeZone = 'Asia/Kolkata';
+  const date = new Intl.DateTimeFormat('en-IN', { timeZone, day: 'numeric', month: 'long', year: 'numeric' }).format(updated);
+  const time = new Intl.DateTimeFormat('en-IN', { timeZone, hour: 'numeric', minute: '2-digit', second: '2-digit', hour12: true }).format(updated).toUpperCase();
+  return html`<footer class="settings-website-update" aria-labelledby="settings-website-update-title">
+    <div class="settings-website-update-icon" aria-hidden="true">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    </div>
+    <div>
+      <h3 id="settings-website-update-title">Last website updated on</h3>
+      <time dateTime=${updated.toISOString()}><span>${date}</span><span>${time} IST</span></time>
+    </div>
+  </footer>`;
+};
+
 LMS.CashPeriodSettings = () => {
   const book = LMS.useCashBook();
   const { showToast } = useContext(LMS.AppContext);
@@ -439,7 +467,6 @@ LMS.Settings = ({ onLogout }) => {
         </div>
       </div>
     </${Card}>
-
-
+    <${LMS.WebsiteUpdate} />
   </div>`;
 };
