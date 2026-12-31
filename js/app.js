@@ -336,8 +336,8 @@ LMS.App = () => {
       <main class="workspace-main" id="main-content" onClick=${() => isMobileMenuOpen && setIsMobileMenuOpen(false)}>
         ${waitingForCloud ? html`<${LMS.StaffStatus}
           title=${LMS.DB.switching ? 'Connecting to the library' : 'Could not connect to the library'}
-          message=${LMS.DB.switching ? LMS.DB.connectionStep : savedLibrary
-            ? 'You can view saved entries. Reconnect to make changes.' : 'Check Wi-Fi or mobile data, then try again.'}
+          message=${savedLibrary ? 'You can view saved entries. Reconnect to make changes.' : LMS.DB.switching
+            ? LMS.DB.connectionStep : 'The library server did not respond. Try again in a moment.'}
           action="Try again" busy=${LMS.DB.switching} onAction=${() => LMS.DB.restoreConnection?.()}>
           ${!LMS.DB.switching && LMS.DB.error && html`<details class="staff-status-details"><summary>Details for manager</summary>
             <p>${LMS.DB.connectionStep}</p><p>${LMS.DB.error}</p></details>`}
@@ -348,6 +348,7 @@ LMS.App = () => {
             ${waitingForCloud ? savedLibrary ? html`<${LMS.SavedLibrary} key=${currentPage} snapshot=${savedLibrary} page=${currentPage} />`
               : html`<p>Library entries will appear here once this device is connected.</p>` : renderPage()}
           </${LMS.PageErrorBoundary}>
+          ${waitingForCloud && currentPage === 'settings' && html`<${LMS.WebsiteUpdate} />`}
         </div>
       </main>
 

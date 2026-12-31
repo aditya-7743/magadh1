@@ -53,7 +53,8 @@
   db.status = function() {
     const status = originalStatus();
     const issues = this.localLoad('offline_queue', []).filter(item => item.syncIssue).length;
-    return { ...status, issues, saveError: status.error, error: status.error || (issues ? `${issues} save(s) need attention.` : '') };
+    return { ...status, issues, refreshing: this.refreshing, saveError: status.error,
+      error: status.error || (issues ? `${issues} save(s) need attention.` : '') };
   };
   db.signInWithGoogle = async function() {
     const user = await originalSignIn();
@@ -77,9 +78,7 @@
         }).catch(error => this.fail(error));
         return this.authReady;
       }
-      if (this.sqlAuthorized && !this.connected) {
-        return this.pullSqlChanges().then(() => this.processOfflineQueue()).catch(error => this.fail(error));
-      }
+      if (this.sqlAuthorized && !this.connected) return this.refreshLibrary();
       return this.processOfflineQueue();
     };
     this.restoreConnection = restoreConnection;
@@ -101,41 +100,82 @@
     this.userId = user?.uid || null; this.connected = false; this.authResolved = true; this.sqlAuthorized = false;
     this.connectionStep = '';
     this.offlineLibrary = null;
+    this.refreshing = false;
+    this.resumeSavesAfterRefresh = false;
+    this.connectionErrorCode = null;
+    const cacheAttempt = Symbol();
+    this.cacheAttempt = cacheAttempt;
+    const showSavedLibrary = () => {
+      if (!user) return;
+      this.readOfflineLibrary(user).then(snapshot => {
+        if (this.cacheAttempt !== cacheAttempt || this.sqlAuthorized || !snapshot) return;
+        this.offlineLibrary = snapshot;
+        this.notify('status');
+      }).catch(() => {});
+    };
     try {
       if (user) {
         reportConnectionStep('Verifying your library account…');
-        const session = await loadSyncPage('session');
+        showSavedLibrary();
+        let session;
+        try { session = await loadSyncPage('session'); }
+        catch (error) {
+          if (error.code !== 'LIBRARY_NETWORK_ERROR' || !navigator.onLine || this.auth?.currentUser?.uid !== user.uid) throw error;
+          await new Promise(resolve => setTimeout(resolve, 1000));
+          if (this.auth?.currentUser?.uid !== user.uid) throw error;
+          session = await loadSyncPage('session');
+        }
+        if (this.auth?.currentUser?.uid !== user.uid) throw new Error('Library account changed. Please try again.');
         if (!datasetName.test(session.dataset || '')) throw new Error('Library is being updated. Try again in a moment.');
+        this.cacheAttempt = null;
+        this.offlineLibrary = null;
         this.sqlDataset = session.dataset;
         try { localStorage.setItem(cacheHint(user.uid), session.dataset); } catch {}
         reportConnectionStep('Opening this browser’s saved library data…');
         await originalOpenScope('sql:' + user.uid + ':' + session.dataset);
-        if (this.localLoad('_sqlInitialized', false)) await this.pullSqlChanges();
-        else await this.syncCloudToLocal();
+        if (!this.localLoad('_sqlInitialized', false)) await this.syncCloudToLocal({ catchUp: false });
+        if (this.auth?.currentUser?.uid !== user.uid || !this.localLoad('_sqlInitialized', false)) throw new Error('Library account changed before it could open. Please try again.');
         this.sqlAuthorized = true;
-        this.connected = true;
+        this.resumeSavesAfterRefresh = true;
         this.error = '';
-        this.connectionErrorCode = null;
-        poll = setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) this.pullSqlChanges().catch(error => this.fail(error)); }, 60000);
+        poll = setInterval(() => { if (document.visibilityState === 'visible' && navigator.onLine) this.refreshLibrary(); }, 60000);
       } else { this.sqlDataset = null; await originalOpenScope('sql:signed-out'); }
     } catch (error) {
       this.connectionErrorCode = error.code;
       this.fail(error);
-      if (user && offlineErrors.has(error.code)) {
-        try { this.offlineLibrary = await this.readOfflineLibrary(user); } catch {}
-      }
+      if (offlineErrors.has(error.code)) { this.cacheAttempt = cacheAttempt; showSavedLibrary(); }
+      else { this.cacheAttempt = null; this.offlineLibrary = null; }
       // Temporary network/sync failures must not erase the fixed seven-day login.
       if (['INVALID_SESSION', 'ADMIN_ACCESS_REQUIRED', 'SIGN_IN_REQUIRED'].includes(error.code)) LMS.Auth?.endSession();
       throw error;
     }
     finally { this.switching = false; this.notify('scope'); this.notify('auth'); }
-    if (user) this.processOfflineQueue();
+    if (user) this.refreshLibrary();
+  };
+  db.refreshLibrary = async function() {
+    if (!this.sqlAuthorized || !navigator.onLine || this.switching || this.refreshing || pulling || this.processing) return;
+    const scope = this.scope, uid = this.userId;
+    const stillCurrent = () => this.scope === scope && this.auth?.currentUser?.uid === uid && !this.switching;
+    this.refreshing = true;
+    this.notify('status');
+    try {
+      await this.pullSqlChanges();
+      if (!stillCurrent() || !this.sqlAuthorized) return;
+      this.resumeSavesAfterRefresh = false;
+      await this.processOfflineQueue();
+    } catch (error) {
+      if (!stillCurrent()) return;
+      this.connected = false;
+      this.fail(error);
+    } finally {
+      if (stillCurrent()) { this.refreshing = false; this.notify('status'); }
+    }
   };
   db.listen = function(key, callback) {
     callback(this.localLoad(key));
     return this.subscribe(changed => { if (changed === key || changed === 'scope') callback(this.localLoad(key)); });
   };
-  db.syncCloudToLocal = async function() {
+  db.syncCloudToLocal = async function({ catchUp = true } = {}) {
     if (!this.userId || pulling) return false;
     pulling = true;
     const scope = this.scope;
@@ -163,20 +203,22 @@
         cursor = page.next;
       } while (cursor && scope === this.scope);
       await this.acceptRemote('attendance', attendance, scope);
-      if (scope === this.scope) { this.stage('_sqlWatermark', bootstrap.watermark, false); this.stage('_sqlInitialized', true, false); await this.flush(); this.connected = true; }
+      if (scope === this.scope) { this.stage('_sqlWatermark', bootstrap.watermark, false); this.stage('_sqlInitialized', true, false); await this.flush(); }
     } finally { pulling = false; }
-    await this.pullSqlChanges();
+    if (catchUp) await this.pullSqlChanges();
     return true;
   };
   db.pullSqlChanges = async function() {
     if (!this.userId || pulling || this.processing) return;
-    pulling = true; const scope = this.scope;
+    pulling = true; const scope = this.scope, uid = this.userId;
     try {
       let page;
       do {
         reportConnectionStep('Checking for recent changes…');
-        page = await loadSyncPage('changes', { since: this.localLoad('_sqlWatermark', '0') });
-        if (scope !== this.scope) return;
+        const since = this.localLoad('_sqlWatermark', '0');
+        page = await loadSyncPage('changes', { since });
+        if (scope !== this.scope || this.auth?.currentUser?.uid !== uid || this.switching) return;
+        if (page.hasMore && page.next === since) throw new Error('The library server could not continue updating recent changes. Try again.');
         const grouped = new Map();
         for (const change of page.items) {
           if (!grouped.has(change.key)) grouped.set(change.key, structuredClone(this.localLoad(change.key, change.key === 'attendance' ? {} : [])));
@@ -191,7 +233,11 @@
             if (change.value === null) delete cells[id]; else cells[id] = change.value;
           } else grouped.set(change.key, change.value);
         }
-        for (const [key, value] of grouped) await this.acceptRemote(key, value, scope);
+        for (const [key, value] of grouped) {
+          if (scope !== this.scope || this.auth?.currentUser?.uid !== uid || this.switching) return;
+          await this.acceptRemote(key, value, scope);
+        }
+        if (scope !== this.scope || this.auth?.currentUser?.uid !== uid || this.switching) return;
         this.stage('_sqlWatermark', page.next, false); await this.flush();
       } while (page.hasMore === true || page.hasMore === undefined && page.items.length === 200);
       this.connected = true;
@@ -201,7 +247,8 @@
     } finally { pulling = false; this.notify('status'); }
   };
   db.processOfflineQueue = async function({ retryIssueId } = {}) {
-    if (!this.sqlAuthorized || !this.userId || !navigator.onLine || this.processing || this.switching) return false;
+    if (!this.sqlAuthorized || !this.userId || this.auth?.currentUser?.uid !== this.userId || !navigator.onLine ||
+        this.processing || this.switching || pulling || this.resumeSavesAfterRefresh) return false;
     this.processing = true;
     const scope = this.scope;
     let queueChanged = false;
@@ -216,7 +263,7 @@
         delete copy.syncIssue;
         return copy;
       }));
-      while (scope === this.scope) {
+      while (scope === this.scope && this.auth?.currentUser?.uid === this.userId && !this.switching) {
         const operation = LMS.SyncQueue.plan(this.localLoad('offline_queue', [])).find(item => item.ready)?.operation;
         if (!operation) break;
         let result;

@@ -24,7 +24,7 @@ LMS.SqlApi = {
       }).catch(cause => {
         if (signal?.aborted || !(cause instanceof TypeError)) throw cause;
         const error = new Error(navigator.onLine
-          ? 'This browser could not reach the library server. Try Wi-Fi or mobile data, then retry.'
+          ? 'This browser could not reach the library server. Try again in a moment.'
           : 'This device is offline. Connect to the internet and try again.', { cause });
         error.code = 'LIBRARY_NETWORK_ERROR';
         throw error;

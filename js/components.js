@@ -289,14 +289,15 @@ LMS.SaveStatusPanel = () => {
       catch (error) { LMS.DB.fail(error); }
     };
     return html`<${LMS.StaffStatus}
-      title=${blocked ? 'Connection unavailable' : status.saveError ? 'Saving needs attention' : 'A save needs correction'}
-      message=${blocked ? 'Check Wi-Fi or mobile data. Saves already on this device will wait.'
+      title=${blocked ? status.refreshing ? 'Checking for recent changes' : 'Library updates are waiting' : status.saveError ? 'Saving needs attention' : 'A save needs correction'}
+      message=${blocked ? status.refreshing ? 'You can keep using the library while this finishes.'
+        : 'You can still see saved entries. Changes on this device will wait for the connection.'
         : status.saveError ? 'Try saving again. If it still fails, ask the manager.' : 'Open the affected entry to see what to change.'}
       action=${blocked || status.saveError ? 'Try again' : review ? 'Hide entries' : 'See what to fix'}
-      busy=${LMS.DB.processing} onAction=${blocked || status.saveError ? retry : () => setReview(!review)}>
+      busy=${LMS.DB.processing || status.refreshing} onAction=${blocked || status.saveError ? retry : () => setReview(!review)}>
       ${canReview && (blocked || status.saveError) && html`<button type="button" class="text-link" onClick=${() => setReview(!review)}>${review ? 'Hide entries' : 'See what to fix'}</button>`}
       ${review && canReview && html`<${LMS.SyncReview} />`}
-      ${status.saveError && !blocked && html`<details class="staff-status-details"><summary>Details for manager</summary><p>${status.saveError}</p></details>`}
+      ${status.saveError && !status.refreshing && html`<details class="staff-status-details"><summary>Details for manager</summary><p>${status.saveError}</p></details>`}
     </${LMS.StaffStatus}>`;
   }
   if (!status.error) return null;
